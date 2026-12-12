@@ -27,7 +27,7 @@ if (($_GET['api'] ?? '') === '') {
 
 if (($_GET['api'] ?? '') === 'export') {
     try {
-        authorizeAction('export');
+        authorizeAction('export', (string)($_GET['currency'] ?? ''));
         exportRecords();
     } catch (Throwable $error) {
         http_response_code(400);
@@ -40,11 +40,11 @@ if (($_GET['api'] ?? '') === 'export') {
 header('Content-Type: application/json; charset=UTF-8');
 try {
     $action = (string)$_GET['api'];
-    authorizeAction($action);
     $post = $_SERVER['REQUEST_METHOD'] === 'POST';
     if ($post) csrf();
     $body = $post ? json_decode(file_get_contents('php://input'), true, flags: JSON_THROW_ON_ERROR) : [];
     if ($post && !is_array($body)) throw new DomainException('Data permintaan tidak valid.');
+    authorizeAction($action, (string)($post ? ($body['currency'] ?? '') : ($_GET['currency'] ?? '')));
     $result = match ($action) {
         'session' => publicUser(me(true)),
         'login' => $post ? loginUser((string)($body['email'] ?? ''), (string)($body['password'] ?? '')) : throw new DomainException('Metode tidak valid.'),
@@ -68,6 +68,8 @@ try {
         'cancel' => $post ? (function () use ($body): bool { cancelRecord((string)($body['currency'] ?? ''), (string)($body['id'] ?? '')); return true; })() : throw new DomainException('Metode tidak valid.'),
         'audit' => auditList(),
         'users' => usersList(),
+        'permissions' => (function (): array { admin(); return ['labels'=>ROLE_PERMISSION_LABELS,'roles'=>['USER'=>rolePermissions('USER'),'GUEST'=>rolePermissions('GUEST')]]; })(),
+        'save-permissions' => $post ? saveRolePermissions((string)($body['role'] ?? ''), (array)($body['permissions'] ?? [])) : throw new DomainException('Metode tidak valid.'),
         'add-user' => $post ? addUser((string)($body['email'] ?? ''), (string)($body['role'] ?? 'USER')) : throw new DomainException('Metode tidak valid.'),
         'user-status' => $post ? updateUser((string)($body['email'] ?? ''), 'status', (string)($body['value'] ?? '')) : throw new DomainException('Metode tidak valid.'),
         'user-role' => $post ? updateUser((string)($body['email'] ?? ''), 'role', (string)($body['value'] ?? '')) : throw new DomainException('Metode tidak valid.'),
@@ -117,6 +119,7 @@ try {
 function listRecords(): array {
     me();
     $currency = (string)($_GET['currency'] ?? 'IDR');
+    requirePermission($currency === 'USD' ? 'view_usd' : 'view_idr');
     $page = min(100000, max(1, (int)($_GET['page'] ?? 1)));
     $requestedPerPage = (string)($_GET['perPage'] ?? 'all');
     if ($requestedPerPage !== 'all' && !in_array((int)$requestedPerPage, [10, 25, 50, 100, 200, 300, 400, 500, 1000], true)) throw new DomainException('Jumlah baris per halaman tidak valid.');
@@ -146,8 +149,9 @@ function listRecords(): array {
 }
 
 function exportRecords(): void {
-    me();
     $currency = (string)($_GET['currency'] ?? 'IDR');
+    requirePermission('export');
+    requirePermission($currency === 'USD' ? 'view_usd' : 'view_idr');
     // Reuse the listing query so exported rows exactly match the visible table page.
     $records = listRecords();
     $filename = 'logbook-' . $currency . '-' . date('Ymd-His') . '.xlsx';
@@ -247,7 +251,12 @@ function xlsxColumnName(int $number): string {
 }
 
 function dashboardData(): array {
-    member();
+    $user = requirePermission('dashboard');
+    $permissions = rolePermissions($user['role']);
+    $allowedCurrencies = [];
+    if ($permissions['view_idr']) $allowedCurrencies[] = 'IDR';
+    if ($permissions['view_usd']) $allowedCurrencies[] = 'USD';
+    if (!$allowedCurrencies) return [];
     $rows = db()->query("SELECT currency, COUNT(*) AS total,
         SUM(cancelled=0 AND payment_status='paid') AS paid,
         SUM(cancelled=0 AND payment_status<>'paid') AS unpaid,
@@ -255,23 +264,40 @@ function dashboardData(): array {
         SUM(cancelled=1) AS cancelled,
         SUM(cancelled=0 AND payment_status<>'paid' AND due_date<CURDATE()) AS overdue
         FROM transactions GROUP BY currency")->fetchAll();
-    $result = [
-        'IDR' => ['total' => 0, 'paid' => 0, 'unpaid' => 0, 'blank' => 0, 'cancelled' => 0, 'overdue' => 0],
-        'USD' => ['total' => 0, 'paid' => 0, 'unpaid' => 0, 'blank' => 0, 'cancelled' => 0, 'overdue' => 0],
-    ];
+    $result = array_fill_keys($allowedCurrencies, ['total'=>0,'paid'=>0,'unpaid'=>0,'blank'=>0,'cancelled'=>0,'overdue'=>0]);
     foreach ($rows as $row) {
+        if (!in_array($row['currency'], $allowedCurrencies, true)) continue;
         foreach (['total', 'paid', 'unpaid', 'blank', 'cancelled', 'overdue'] as $key) $result[$row['currency']][$key] = (int)$row[$key];
     }
     return $result;
 }
 
 function auditList(): array {
-    member(); $page = min(100000, max(1, (int)($_GET['page'] ?? 1)));
-    $total = (int)db()->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn();
-    $rows = db()->query("SELECT happened_at,email,currency,record_id,action,column_name,old_value,new_value,
+    requirePermission('audit'); $page = min(100000, max(1, (int)($_GET['page'] ?? 1)));
+    $where = []; $params = [];
+    $query = trim((string)($_GET['q'] ?? ''));
+    if (mb_strlen($query) > 200) throw new DomainException('Pencarian audit terlalu panjang.');
+    if ($query !== '') {
+        $where[] = '(email LIKE ? OR record_id LIKE ? OR invoice_snapshot LIKE ? OR vendor_snapshot LIKE ? OR action LIKE ? OR column_name LIKE ? OR old_value LIKE ? OR new_value LIKE ?)';
+        array_push($params, ...array_fill(0, 8, '%' . $query . '%'));
+    }
+    foreach (['from' => '>=', 'to' => '<='] as $key => $operator) {
+        if (!empty($_GET[$key])) {
+            $date = (string)$_GET[$key];
+            if (!isoDate($date) || isoDate($date) !== $date) throw new DomainException('Rentang tanggal audit tidak valid.');
+            $where[] = "happened_at $operator ?"; $params[] = $key === 'to' ? $date . ' 23:59:59' : $date . ' 00:00:00';
+        }
+    }
+    $currency = strtoupper(trim((string)($_GET['currency'] ?? '')));
+    if ($currency !== '' && !in_array($currency, ['IDR','USD'], true)) throw new DomainException('Mata uang audit tidak valid.');
+    if ($currency !== '') { $where[] = 'currency = ?'; $params[] = $currency; }
+    $clause = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+    $count = db()->prepare('SELECT COUNT(*) FROM audit_logs' . $clause); $count->execute($params);
+    $total = (int)$count->fetchColumn();
+    $stmt = db()->prepare("SELECT happened_at,email,currency,record_id,action,column_name,old_value,new_value,
         invoice_snapshot AS invoice, vendor_snapshot AS vendor, invoice_date_snapshot AS invoice_date
-        FROM audit_logs
-        ORDER BY id DESC LIMIT 50 OFFSET " . (($page - 1) * 50))->fetchAll();
+        FROM audit_logs" . $clause . ' ORDER BY id DESC LIMIT 50 OFFSET ' . (($page - 1) * 50));
+    $stmt->execute($params); $rows = $stmt->fetchAll();
     return ['rows' => $rows, 'total' => $total, 'page' => $page, 'pages' => max(1, (int)ceil($total / 50))];
 }
 
@@ -288,7 +314,7 @@ function addUser(string $email, string $role = 'USER'): array {
     $actor = admin(); $email = mb_strtolower(trim($email));
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) throw new DomainException('Email tidak valid.');
     if (!in_array($role, ['ADMIN', 'USER', 'GUEST'], true)) throw new DomainException('Role pengguna tidak valid.');
-    $password = 'password';
+    $password = temporaryPassword();
     try {
         db()->prepare('INSERT INTO users (email,password_hash,role,active,must_change) VALUES (?,?,?,1,1)')->execute([$email, password_hash($password, PASSWORD_DEFAULT), $role]);
     } catch (PDOException $e) {
@@ -319,10 +345,14 @@ function updateUser(string $email, string $field, string $value): bool {
 function resetUser(string $email): array {
     $actor = admin(); $email = mb_strtolower(trim($email));
     if ($email === $actor['email']) throw new DomainException('Gunakan Ganti password untuk akun sendiri.');
-    $password = 'password';
+    $password = temporaryPassword();
     $stmt = db()->prepare('UPDATE users SET password_hash=?,must_change=1 WHERE email=?');
     $stmt->execute([password_hash($password, PASSWORD_DEFAULT), $email]);
     if ($stmt->rowCount() === 0) throw new DomainException('Pengguna tidak ditemukan.');
     audit($actor['email'], '', $email, 'PASSWORD_RESET', 'password_hash', '[redacted]', '[redacted]');
     return ['email' => $email, 'temporaryPassword' => $password];
+}
+
+function temporaryPassword(): string {
+    return rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=');
 }

@@ -37,10 +37,12 @@ try {
     $created = requestGuestTest($adminHandle, 'add-user', ['email'=>$guestEmail,'role'=>'GUEST'], [], $adminCsrf);
     assertGuestCheck($created['json']['ok'], 'Admin cannot create guest.');
     [$guestHandle, $guestCsrf] = clientGuestTest(); $handles[] = $guestHandle;
-    $login = requestGuestTest($guestHandle, 'login', ['email'=>$guestEmail,'password'=>'password'], [], $guestCsrf);
+    $temporaryPassword = $created['json']['data']['temporaryPassword'] ?? '';
+    assertGuestCheck($temporaryPassword !== '', 'Temporary password was not returned once to the admin.');
+    $login = requestGuestTest($guestHandle, 'login', ['email'=>$guestEmail,'password'=>$temporaryPassword], [], $guestCsrf);
     assertGuestCheck($login['json']['data']['role'] === 'GUEST' && $login['json']['data']['mustChange'], 'Guest role or initial password state wrong.');
     assertGuestCheck(!requestGuestTest($guestHandle, 'list', null, ['currency'=>'IDR','perPage'=>10])['json']['ok'], 'Guest bypassed mandatory password change.');
-    $changed = requestGuestTest($guestHandle, 'password', ['old'=>'password','new'=>$password], [], $guestCsrf);
+    $changed = requestGuestTest($guestHandle, 'password', ['old'=>$temporaryPassword,'new'=>$password], [], $guestCsrf);
     assertGuestCheck($changed['json']['ok'], 'Guest cannot change own initial password.');
     foreach (['IDR','USD'] as $currency) {
         $list = requestGuestTest($guestHandle, 'list', null, ['currency'=>$currency,'perPage'=>10]);

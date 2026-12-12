@@ -73,8 +73,9 @@ Pada PHP built-in server, cookie login diizinkan lewat HTTP hanya untuk developm
 - Tombol **Mode Gelap/Mode Terang** tersedia di login dan aplikasi. Pilihannya tersimpan di browser. Tampilan ponsel menyesuaikan lebar layar; tabel dapat digeser horizontal.
 - Pencarian menerima beberapa kata dipisah spasi (semua kata harus cocok). Pada filter kolom semua kata harus berada dalam kolom tersebut; pencarian umum memperbolehkan kata berada di kolom berbeda pada baris yang sama. Frasa berurutan dapat ditulis dalam tanda kutip, contohnya `"PT Borneo" fuel`. Maksimal 8 kata kunci per kotak.
 - Tabel menampilkan seluruh 32 kolom berurutan seperti Sheet, dengan scroll horizontal; nominal ditampilkan dengan dua angka desimal. Nama kolom mengikuti header IDR/USD setelah `php bin/refresh_headers.php` dijalankan.
-- Menu **Pengguna** (admin): kelola status/role dan password sementara. Password sementara tampil satu kali.
-- Password awal untuk akun baru atau akun yang di-reset adalah `password`; login pertama mewajibkan perubahan menjadi password baru minimal 8 karakter.
+- Menu **Manajemen Pengguna** (admin): kelola status/role dan password sementara acak. Password sementara hanya ditampilkan satu kali setelah akun dibuat atau password di-reset.
+- Menu **Hak Akses Role** (admin): atur dashboard, akses logbook IDR/USD, audit trail, ekspor, tambah/edit, dan pembatalan untuk role USER dan GUEST. ADMIN selalu memiliki akses penuh; perubahan role berlaku untuk semua akun dengan role tersebut.
+- Password sementara untuk akun baru atau akun yang di-reset dibuat acak; login pertama mewajibkan perubahan menjadi password baru minimal 8 karakter.
 - Menu **Audit trail**: perubahan aplikasi PHP dan riwayat AuditLog lama yang diimpor.
 - Menu **Sinkronisasi** (admin): tekan tombol untuk membaca ulang Sheet dalam beberapa batch. Baris baru masuk; baris yang belum diedit di web diperbarui; baris yang pernah diedit/batal di web dilewati.
 

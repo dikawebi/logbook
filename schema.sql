@@ -6,6 +6,13 @@ CREATE TABLE users (
     must_change TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE role_permissions (
+    role ENUM('USER','GUEST') NOT NULL,
+    permission VARCHAR(40) NOT NULL,
+    allowed TINYINT(1) NOT NULL DEFAULT 0,
+    PRIMARY KEY (role, permission)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE transactions (
     id VARCHAR(64) PRIMARY KEY,
     currency ENUM('IDR','USD') NOT NULL,

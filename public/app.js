@@ -4,7 +4,7 @@ const optionMenu = document.createElement('div');
 optionMenu.id = 'option-menu';
 document.body.appendChild(optionMenu);
 const csrf = document.querySelector('meta[name="csrf-token"]').content;
-const state = { user: null, view: 'Dashboard', page: 1, filters: {}, rows: [], names: [], users: [] };
+const state = { user: null, view: 'Dashboard', page: 1, filters: {}, auditFilters: {}, permissionsDirty: false, rows: [], names: [], users: [] };
 function readStored(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
 function saveStored(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
 const pageSizes = [10, 25, 50, 100, 200, 300, 400, 500, 1000];
@@ -27,6 +27,7 @@ function syncListingUrl(data = null) {
   history.replaceState(null, '', `${location.pathname}?${query}`);
 }
 function sidebarCollapsed() { return readStored('logbook-sidebar-collapsed') === 'true'; }
+function can(permission) { return state.user?.role === 'ADMIN' || !!state.user?.permissions?.[permission]; }
 function visibleColumns() {
   const raw = readStored('logbook-columns-' + state.view);
   const all = columnIds().concat('status');
@@ -211,12 +212,16 @@ async function safely(job) {
 function brandMarkup() {
   return `<a class="brand" href="/" aria-label="Kembali ke Dashboard Logbook"><img src="/images/logo-bp.svg" alt="Logo PT Borneo Prima"><span><strong>PT BORNEO PRIMA</strong><small>Accounting Logbook</small></span></a>`;
 }
+function pageHeading(section, title, description) {
+  return `<div class="page-heading"><span class="eyebrow">${esc(section)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></div>`;
+}
 function bindThemeToggle(id) {
   const button = document.getElementById(id);
   if (!button) return;
   const update = () => {
     const dark = document.documentElement.dataset.theme === 'dark';
     button.textContent = dark ? '☀ Mode Terang' : '☾ Mode Gelap';
+    button.dataset.icon = dark ? '☀' : '☾';
     button.setAttribute('aria-label', dark ? 'Aktifkan mode terang' : 'Aktifkan mode gelap');
   };
   button.onclick = () => {
@@ -252,14 +257,22 @@ function loginPage() {
   };
 }
 function shell() {
+  const logbookLinks = [
+    ...(can('view_idr') ? [['IDR', '▤', 'Logbook IDR']] : []),
+    ...(can('view_usd') ? [['USD', '▤', 'Logbook USD']] : [])
+  ];
+  const adminLinks = [
+    ...(can('audit') ? [['Audit', '◷', 'Audit Trail']] : []),
+    ...(state.user.role === 'ADMIN' ? [['Users', '♙', 'Manajemen Pengguna'], ['Permissions', '🔐', 'Hak Akses Role'], ['Sync', '↻', 'Sinkronisasi'], ['Settings', '⚙', 'Pengaturan Sync']] : [])
+  ];
   const groups = [
-    ...(state.user.role === 'GUEST' ? [] : [['Overview', [['Dashboard', '⌂', 'Dashboard']]]]),
-    ['Logbook', [['IDR', '▤', 'Logbook IDR'], ['USD', '▤', 'Logbook USD']]],
-    ...(state.user.role === 'GUEST' ? [] : [['Administrasi', [['Audit', '◷', 'Audit Trail'], ...(state.user.role === 'ADMIN' ? [['Users', '♙', 'Manajemen Akses'], ['Sync', '↻', 'Sinkronisasi'], ['Settings', '⚙', 'Pengaturan Sync']] : [])]]]),
+    ...(can('dashboard') ? [['Overview', [['Dashboard', '⌂', 'Dashboard']]]] : []),
+    ...(logbookLinks.length ? [['Logbook', logbookLinks]] : []),
+    ...(adminLinks.length ? [['Administrasi', adminLinks]] : []),
     ['Akun', [['Password', '⚙', 'Ganti Password']]]
   ];
   app.innerHTML = `<div class="app-shell ${sidebarCollapsed() ? 'sidebar-collapsed' : ''}"><header class="app-topbar">${brandMarkup()}
-    <div class="topbar-user"><button class="theme-toggle" type="button" id="theme-app"></button><span>${esc(state.user.email)}</span><span class="user-avatar" title="${esc(state.user.role)}">${esc(state.user.email.slice(0, 2).toUpperCase())}</span>
+    <div class="topbar-user"><button class="theme-toggle" type="button" id="theme-app"></button><span class="topbar-email">${esc(state.user.email)}</span><span class="user-role">${esc(state.user.role)}</span><span class="user-avatar" title="${esc(state.user.role)}">${esc(state.user.email.slice(0, 2).toUpperCase())}</span>
     <button id="logout" class="secondary">Keluar</button></div></header>
     <aside class="app-sidebar"><div class="sidebar-heading"><p class="sidebar-label">WORKSPACE</p><button class="sidebar-toggle" type="button" id="sidebar-toggle" aria-label="Ciutkan sidebar" title="Ciutkan sidebar">☰</button></div><nav>${groups.map(([label, links]) => `<div class="nav-group"><p>${label}</p>${links.map(([view, icon, text]) => `<button data-view="${view}"><span class="sidebar-icon" aria-hidden="true">${icon}</span>${text}</button>`).join('')}</div>`).join('')}</nav>
     <div class="sidebar-foot">PT BORNEO PRIMA<br><small>Accounting Logbook</small></div></aside>
@@ -279,11 +292,14 @@ function shell() {
   };
   document.getElementById('logout').onclick = () => safely(async () => { await api('logout', {}); state.user = null; loginPage(); });
   document.querySelectorAll('[data-view]').forEach(button => button.onclick = () => safely(async () => {
+    if (state.permissionsDirty && !confirm('Hak akses belum disimpan. Tinggalkan halaman dan buang perubahan?')) return;
     closeOptions(); state.view = button.dataset.view; state.page = 1; state.filters = {}; await load();
   }));
 }
 async function load() {
-  if (state.user.role === 'GUEST' && !['IDR', 'USD', 'Password'].includes(state.view)) state.view = 'IDR';
+  const viewPermissions = { Dashboard: 'dashboard', IDR: 'view_idr', USD: 'view_usd', Audit: 'audit' };
+  if (viewPermissions[state.view] && !can(viewPermissions[state.view])) state.view = ['Dashboard','IDR','USD','Audit'].find(view => can(viewPermissions[view])) || (state.user.role === 'ADMIN' ? 'Users' : 'Password');
+  if (['Users','Permissions','Sync','Settings'].includes(state.view) && state.user.role !== 'ADMIN') state.view = ['Dashboard','IDR','USD','Audit'].find(view => can(viewPermissions[view])) || 'Password';
   document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
   document.getElementById('main').classList.remove('records-workspace');
   document.onfullscreenchange = null;
@@ -293,27 +309,31 @@ async function load() {
   if (state.view === 'Sync') return syncPage(await api('sync-errors'));
   if (state.view === 'Settings') return settingsPage(await api('sync-settings'));
   if (state.view === 'Users') return usersPage(await api('users'));
-  if (state.view === 'Audit') return auditPage(await api('audit', null, { page: state.page }));
+  if (state.view === 'Permissions') return permissionsPage(await api('permissions'));
+  if (state.view === 'Audit') return auditPage(await api('audit', null, { page: state.page, ...state.auditFilters }));
   const data = await api('list', null, { currency: state.view, page: state.page, perPage: state.perPage, ...state.filters });
   state.rows = data.rows; state.names = data.names; syncListingUrl(data); recordsPage(data);
 }
 function dashboardPage(data) {
   const userName = state.user.email.split('@')[0].split(/[._-]/).map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
-  document.getElementById('main').innerHTML = `<div class="page-heading"><span class="eyebrow">OVERVIEW</span><h1>Dashboard</h1><p>Ringkasan logbook invoice PT Borneo Prima.</p></div>
-    <div class="dashboard-hero card"><div class="dashboard-avatar">${esc(state.user.email.slice(0, 2).toUpperCase())}</div><div><small>Selamat datang kembali</small><h2>${esc(userName)}</h2><p>Kelola transaksi IDR dan USD dari satu tempat.</p></div>
-    <button class="secondary" id="dashboard-signout">Keluar</button></div>
-    <div class="summary-grid">${[
-      ['Jumlah baris transaksi IDR', data.IDR.total, 'Baris transaksi dalam Rupiah', 'IDR'],
-      ['Jumlah baris transaksi USD', data.USD.total, 'Baris transaksi dalam Dollar', 'USD'],
-      ['Belum dibayar IDR', data.IDR.blank || 0, 'Perlu ditindaklanjuti', 'IDR', 'blank'],
-      ['Belum dibayar USD', data.USD.blank || 0, 'Perlu ditindaklanjuti', 'USD', 'blank'],
-      ['Overdue IDR', data.IDR.overdue || 0, 'Aktif dan belum dibayar', 'IDR', 'overdue'],
-      ['Overdue USD', data.USD.overdue || 0, 'Aktif dan belum dibayar', 'USD', 'overdue']
-    ].map(([label, count, sub, view, status = '']) => `<button class="summary-card card" data-quick="${view}" data-quick-status="${status}"><span>${esc(label)}</span><strong>${new Intl.NumberFormat('en-US').format(count)}</strong><small>${esc(sub)} ↗</small></button>`).join('')}</div>
-    <h2 class="section-title">Akses cepat</h2><div class="quick-grid"><button class="quick-card card" data-quick="IDR"><span class="quick-icon">▤</span><span><strong>Logbook IDR</strong><small>Lihat & kelola transaksi Rupiah</small></span>→</button>
-    <button class="quick-card card" data-quick="USD"><span class="quick-icon green-icon">▤</span><span><strong>Logbook USD</strong><small>Lihat & kelola transaksi Dollar</small></span>→</button>
-    <button class="quick-card card" data-quick="Audit"><span class="quick-icon dark-icon">◷</span><span><strong>Audit Trail</strong><small>Riwayat perubahan data</small></span>→</button></div>`;
-  document.getElementById('dashboard-signout').onclick = () => safely(async () => { await api('logout', {}); state.user = null; loginPage(); });
+  const summaries = [];
+  const quickLinks = [];
+  for (const [currency, name] of [['IDR','Rupiah'],['USD','Dollar']]) {
+    const item = data[currency];
+    if (!item || !can('view_' + currency.toLowerCase())) continue;
+    summaries.push(
+      [`Jumlah transaksi ${currency}`, item.total, `Baris transaksi dalam ${name}`, currency],
+      [`Belum dibayar ${currency}`, item.unpaid || 0, 'Belum lunas atau belum ditandai', currency, 'unpaid'],
+      [`Overdue ${currency}`, item.overdue || 0, 'Aktif dan belum dibayar', currency, 'overdue']
+    );
+  }
+  if (can('view_idr')) quickLinks.push('<button class="quick-card card" data-quick="IDR"><span class="quick-icon">▤</span><span><strong>Logbook IDR</strong><small>Lihat transaksi Rupiah</small></span>→</button>');
+  if (can('view_usd')) quickLinks.push('<button class="quick-card card" data-quick="USD"><span class="quick-icon green-icon">▤</span><span><strong>Logbook USD</strong><small>Lihat transaksi Dollar</small></span>→</button>');
+  if (can('audit')) quickLinks.push('<button class="quick-card card" data-quick="Audit"><span class="quick-icon dark-icon">◷</span><span><strong>Audit Trail</strong><small>Riwayat perubahan data</small></span>→</button>');
+  document.getElementById('main').innerHTML = `${pageHeading('OVERVIEW', 'Dashboard', 'Ringkasan logbook invoice PT Borneo Prima.')}
+    <div class="dashboard-hero card"><div class="dashboard-avatar">${esc(state.user.email.slice(0, 2).toUpperCase())}</div><div><small>Selamat datang kembali</small><h2>${esc(userName)}</h2><p>Ringkasan dan tindak lanjut transaksi Anda.</p></div></div>
+    <div class="summary-grid">${summaries.map(([label, count, sub, view, status = '']) => `<button class="summary-card card" data-quick="${view}" data-quick-status="${status}"><span>${esc(label)}</span><strong>${new Intl.NumberFormat('en-US').format(count)}</strong><small>${esc(sub)} ↗</small></button>`).join('') || '<p class="muted">Role Anda belum memiliki akses ke logbook IDR atau USD.</p>'}</div>
+    ${quickLinks.length ? `<h2 class="section-title">Akses cepat</h2><div class="quick-grid">${quickLinks.join('')}</div>` : ''}`;
   document.querySelectorAll('[data-quick]').forEach(button => button.onclick = () => safely(async () => {
     state.view = button.dataset.quick; state.page = 1; state.filters = button.dataset.quickStatus ? { status: button.dataset.quickStatus } : {}; await load();
   }));
@@ -453,12 +473,12 @@ function displayedAmountSummary(data, visible) {
   }).join('')}<td data-column-id="status" ${visible.has('status') ? '' : 'hidden'}></td><td class="sticky-actions">Total ${data.rows.length} data</td></tr></tfoot>`;
 }
 function recordsPage(data) {
-  const canEdit = state.user.role !== 'GUEST';
+  const canEdit = can('create_edit'), canCancel = can('cancel'), canExport = can('export');
   if (!canEdit) { delete state.newRecord; delete state.newVatMultiplier; }
   const visible = visibleColumns();
   const columns = columnIds();
   document.getElementById('main').classList.add('records-workspace');
-  document.getElementById('main').innerHTML = `<section class="card"><div class="toolbar"><h2>Transaksi ${state.view}</h2><div>${canEdit ? '' : '<span class="badge gray">GUEST · Hanya baca</span> '}<button type="button" class="secondary" id="export-excel">Export Excel</button>${canEdit ? '<button id="add">+ Tambah transaksi</button>' : ''}</div></div>
+  document.getElementById('main').innerHTML = `<section class="card"><div class="toolbar"><h2>Transaksi ${state.view}</h2><div>${canEdit || canCancel ? '' : '<span class="badge gray">Hanya baca</span> '}${canExport ? '<button type="button" class="secondary" id="export-excel">Export Excel</button>' : ''}${canEdit ? '<button id="add">+ Tambah transaksi</button>' : ''}</div></div>
     <div class="display-controls"><button type="button" class="secondary" id="fullscreen-table">Layar penuh</button><button type="button" class="secondary" data-preset="blank">Belum dibayar</button><button type="button" class="secondary" data-preset="due">Jatuh tempo 7 hari</button><button type="button" class="secondary" data-preset="cancelled">Dibatalkan</button>
     <details class="column-picker"><summary>Kolom ditampilkan <span id="column-count">(${visible.size}/34)</span></summary>
     <div class="column-picker-grid">${[...columns.map(id => [id, columnName(id)]), ['status', 'App Status']].map(([id, name]) => `<label><input type="checkbox" class="visible-column" value="${esc(id)}" ${visible.has(id) ? 'checked' : ''}>${esc(name)}</label>`).join('')}</div></details>
@@ -476,17 +496,17 @@ function recordsPage(data) {
        const sheetColumn = Number(col), editable = canEdit && !r.cancelled && (col === vatMultiplierColumn || !formulaColumns.has(sheetColumn));
        return `<td data-column-id="${col}" ${visible.has(col) ? '' : 'hidden'} class="${amountColumns.has(sheetColumn) ? 'amount ' : ''}${editable ? 'inline-editable' : formulaColumns.has(sheetColumn) ? 'formula-cell' : ''}" data-inline-row="${i}" data-inline-column="${col}" title="${editable ? `Klik dua kali untuk edit: ${esc(raw)}` : esc(raw)}">${col === vatMultiplierColumn ? esc(raw) : formatCell(raw, sheetColumn)}</td>`;
      }).join('')}<td data-column-id="status" ${visible.has('status') ? '' : 'hidden'}><span class="badge ${r.cancelled ? 'red' : r.overdue ? 'amber' : 'green'}">${r.cancelled ? 'Dibatalkan' : r.overdue ? `Overdue ${r.overdueDays} hari` : 'Aktif'}</span></td>
-      <td class="actions sticky-actions"><button class="secondary" data-detail="${i}">Detail</button>${!canEdit || r.cancelled ? '' : `<button data-edit="${i}">Edit</button><button class="danger" data-cancel="${i}">Batal</button>`}</td></tr>`).join('') : `<tr><td id="empty-row" colspan="${visible.size + 1}">Tidak ada transaksi.</td></tr>`}</tbody>${displayedAmountSummary(data, visible)}</table></div>${pager(data)}
+      <td class="actions sticky-actions"><button class="secondary" data-detail="${i}">Detail</button>${!r.cancelled && canEdit ? `<button data-edit="${i}">Edit</button>` : ''}${!r.cancelled && canCancel ? `<button class="danger" data-cancel="${i}">Batal</button>` : ''}</td></tr>`).join('') : `<tr><td id="empty-row" colspan="${visible.size + 1}">Tidak ada transaksi.</td></tr>`}</tbody>${displayedAmountSummary(data, visible)}</table></div>${pager(data)}
     <div class="table-controls"><label>Baris per halaman <select id="page-size"><option value="all" ${state.perPage === 'all' ? 'selected' : ''}>Tampilkan Semua</option>${pageSizes.map(count => `<option value="${count}" ${state.perPage === count ? 'selected' : ''}>${count}</option>`).join('')}</select></label></div><datalist id="new-vendor-codes"></datalist><datalist id="new-vendor-names"></datalist>${[23, 26, 28].map(column => `<datalist id="history-options-${column}"></datalist>`).join('')}</section>`;
   applyColumnOrder();
   applyColumnWidths();
   bindColumnDrag();
   bindColumnResize();
   if (canEdit) document.getElementById('add').onclick = () => { state.newVatMultiplier = 0.11; state.newRecord = applyRecordFormulas(Array(32).fill(''), state.newVatMultiplier); recordsPage(data); };
-  document.getElementById('export-excel').onclick = () => {
+  document.getElementById('export-excel')?.addEventListener('click', () => {
     const params = new URLSearchParams({ api: 'export', currency: state.view, page: state.page, perPage: state.perPage, ...tableFilters() });
     window.location.assign('/index.php?' + params);
-  };
+  });
   if (state.newRecord) {
     safely(refreshHistoryFields);
     const fields = [...document.querySelectorAll('.new-record-field')];
@@ -599,7 +619,7 @@ function recordsPage(data) {
   attachPager();
 }
 function openInlineEditor(cell) {
-  if (state.user.role === 'GUEST') return;
+  if (!can('create_edit')) return;
   if (cell.dataset.editing === 'true') return;
   const row = Number(cell.dataset.inlineRow), columnId = cell.dataset.inlineColumn, column = Number(columnId), record = state.rows[row];
   if (!record || record.cancelled) return;
@@ -633,7 +653,7 @@ function openInlineEditor(cell) {
   if (input instanceof HTMLInputElement && input.type === 'text') input.select();
 }
 function recordDialog(record, detail = false) {
-  if (state.user.role === 'GUEST') detail = true;
+  if (!can('create_edit') || (record && !can('create_edit'))) detail = true;
   const data = record ? [...record.data] : Array(32).fill('');
   const vatMultiplier = record?.vatMultiplier ?? 0.11;
   if (record?.cancelled) data[30] = 'Invoice Cancel';
@@ -664,18 +684,33 @@ function recordDialog(record, detail = false) {
   });
 }
 function auditPage(data) {
-  document.getElementById('main').innerHTML = `<section class="card"><h2>Audit trail</h2><div class="scroll"><table><thead><tr>${['Waktu', 'Email', 'Mata uang', 'App ID', 'Nomor Invoice', 'Vendor Name', 'Invoice Date', 'Aksi', 'Kolom', 'Sebelum', 'Sesudah'].map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>
-    ${data.rows.map(r => `<tr>${['happened_at', 'email', 'currency', 'record_id', 'invoice', 'vendor', 'invoice_date', 'action', 'column_name', 'old_value', 'new_value'].map(key => `<td>${key === 'invoice_date' ? formatCell(r[key], 6) : esc(r[key])}</td>`).join('')}</tr>`).join('') || '<tr><td colspan="11">Belum ada aktivitas.</td></tr>'}</tbody></table></div>${pager(data)}</section>`;
+  document.getElementById('main').innerHTML = `${pageHeading('ADMINISTRASI', 'Audit trail', 'Telusuri perubahan transaksi dan aktivitas pengguna.')}
+    <section class="card"><form id="audit-filters" class="filters audit-filters"><label>Cari aktivitas<input name="q" value="${esc(state.auditFilters.q || '')}" placeholder="Email, invoice, vendor, tindakan"></label><label>Dari<input name="from" type="date" value="${esc(state.auditFilters.from || '')}"></label><label>Sampai<input name="to" type="date" value="${esc(state.auditFilters.to || '')}"></label><label>Mata uang<select name="currency"><option value="">Semua</option><option value="IDR" ${state.auditFilters.currency === 'IDR' ? 'selected' : ''}>IDR</option><option value="USD" ${state.auditFilters.currency === 'USD' ? 'selected' : ''}>USD</option></select></label><button>Terapkan</button><button type="button" class="secondary" id="clear-audit-filters">Reset</button></form></section>
+    <section class="card"><div class="toolbar"><h2>Aktivitas</h2><span class="muted">${new Intl.NumberFormat('en-US').format(data.total)} hasil</span></div><div class="scroll"><table><thead><tr>${['Waktu', 'Email', 'Mata uang', 'App ID', 'Nomor Invoice', 'Vendor Name', 'Invoice Date', 'Aksi', 'Kolom', 'Sebelum', 'Sesudah'].map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>
+    ${data.rows.map(r => `<tr>${['happened_at', 'email', 'currency', 'record_id', 'invoice', 'vendor', 'invoice_date', 'action', 'column_name', 'old_value', 'new_value'].map(key => `<td>${key === 'invoice_date' ? formatCell(r[key], 6) : key === 'action' ? esc(({'CREATE':'Dibuat','UPDATE':'Diubah','CANCEL':'Dibatalkan','ROLE_PERMISSIONS_UPDATED':'Hak akses role diubah','PURGE_TRANSACTIONS':'Transaksi lokal dihapus','SYNC_BATCH':'Sinkronisasi batch','SYNC_SNAPSHOT':'Sinkronisasi snapshot','PASSWORD_RESET':'Password di-reset'})[r[key]] || r[key]) : esc(r[key])}</td>`).join('')}</tr>`).join('') || '<tr><td colspan="11">Tidak ada aktivitas yang cocok dengan filter.</td></tr>'}</tbody></table></div>${pager(data)}</section>`;
+  document.getElementById('audit-filters').onsubmit = event => safely(async () => {
+    event.preventDefault(); state.auditFilters = Object.fromEntries([...new FormData(event.target)].filter(([, value]) => String(value).trim() !== '')); state.page = 1; await load();
+  });
+  document.getElementById('clear-audit-filters').onclick = () => safely(async () => { state.auditFilters = {}; state.page = 1; await load(); });
   attachPager();
 }
 function usersPage(users) {
   state.users = users;
-  document.getElementById('main').innerHTML = `<section class="card"><h2>Pengguna</h2><form id="new-user" class="filters"><label>Email<input name="email" type="email" required></label><label>Role<select name="role"><option>USER</option><option>GUEST</option><option>ADMIN</option></select></label><button>Tambah pengguna</button></form>
-    <p class="muted">Password awal dan hasil reset adalah <code>password</code>. Pengguna wajib menggantinya pada login pertama.</p><div id="temporary"></div></section>
-    <section class="card scroll"><table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Password</th><th>Aksi</th></tr></thead><tbody>
-    ${users.map((u, i) => `<tr><td>${esc(u.email)}</td><td><select data-role="${i}" aria-label="Role ${esc(u.email)}" ${u.email === state.user.email ? 'disabled' : ''}>${['ADMIN','USER','GUEST'].map(role => `<option ${u.role === role ? 'selected' : ''}>${role}</option>`).join('')}</select></td><td>${u.active ? 'Aktif' : 'Nonaktif'}</td><td>${u.must_change ? 'Wajib diganti' : 'Aktif'}</td>
-      <td class="actions"><button class="secondary" data-status="${i}">${u.active ? 'Nonaktifkan' : 'Aktifkan'}</button><button class="secondary" data-reset="${i}">Reset password</button></td></tr>`).join('')}</tbody></table></section>`;
-  const refresh = async result => { usersPage(await api('users')); if (result?.temporaryPassword) document.getElementById('temporary').innerHTML = `<div class="temporary">Password awal untuk ${esc(result.email)}: <code>${esc(result.temporaryPassword)}</code>. Wajib diganti setelah login.</div>`; };
+  document.getElementById('main').innerHTML = `${pageHeading('ADMINISTRASI', 'Manajemen pengguna', 'Buat akun, atur role, dan kelola status akses.')}
+    <section class="card"><h2>Buat akun</h2><form id="new-user" class="filters"><label>Email<input name="email" type="email" required></label><label>Role<select name="role"><option>USER</option><option>GUEST</option><option>ADMIN</option></select></label><button>Buat akun</button></form>
+    <p class="muted">Password sementara acak ditampilkan satu kali setelah akun dibuat atau di-reset. Pengguna wajib menggantinya saat login pertama.</p><div id="temporary"></div></section>
+    <section class="card"><div class="toolbar"><h2>Daftar pengguna</h2><span class="muted">${users.length} akun</span></div><div class="scroll"><table><thead><tr><th>Email</th><th>Role</th><th>Status akses</th><th>Password</th><th>Aksi</th></tr></thead><tbody>
+    ${users.map((u, i) => `<tr><td>${esc(u.email)}</td><td><select data-role="${i}" aria-label="Role ${esc(u.email)}" ${u.email === state.user.email ? 'disabled' : ''}>${['ADMIN','USER','GUEST'].map(role => `<option ${u.role === role ? 'selected' : ''}>${role}</option>`).join('')}</select></td><td><span class="badge ${u.active ? 'green' : 'red'}">${u.active ? 'Aktif' : 'Nonaktif'}</span></td><td><span class="badge ${u.must_change ? 'amber' : 'gray'}">${u.must_change ? 'Ganti password' : 'Aktif'}</span></td>
+      <td class="actions"><button class="secondary" data-status="${i}">${u.active ? 'Nonaktifkan' : 'Aktifkan'}</button><button class="secondary" data-reset="${i}">Reset password</button></td></tr>`).join('')}</tbody></table></div></section>`;
+  const refresh = async result => {
+    usersPage(await api('users'));
+    if (!result?.temporaryPassword) return;
+    document.getElementById('temporary').innerHTML = `<div class="temporary"><strong>Password sementara untuk ${esc(result.email)}</strong><code>${esc(result.temporaryPassword)}</code><p>Catat dan sampaikan melalui kanal aman. Nilai ini tidak akan ditampilkan lagi.</p><button type="button" class="secondary" id="copy-temporary-password">Salin password</button></div>`;
+    document.getElementById('copy-temporary-password').onclick = async () => {
+      try { await navigator.clipboard.writeText(result.temporaryPassword); toast('Password sementara disalin.'); }
+      catch (_) { toast('Penyalinan gagal. Salin password secara manual.'); }
+    };
+  };
   document.getElementById('new-user').onsubmit = event => safely(async () => {
     event.preventDefault(); await refresh(await api('add-user', { email: event.target.elements.email.value, role: event.target.elements.role.value }));
   });
@@ -693,22 +728,60 @@ function usersPage(users) {
     await refresh(await api('reset-user', { email: u.email }));
   }));
 }
+function permissionsPage(data) {
+  const roles = ['USER', 'GUEST'];
+  state.permissionsDirty = false;
+  const baseline = { USER: { ...data.roles.USER }, GUEST: { ...data.roles.GUEST } };
+  document.getElementById('main').innerHTML = `${pageHeading('ADMINISTRASI', 'Hak akses role', 'Atur kemampuan yang tersedia untuk setiap kelompok pengguna.')}
+    <section class="card"><h2>Hak akses per role</h2>
+    <p class="muted">Pilih kemampuan untuk tiap role. Perubahan berlaku ke seluruh akun dengan role tersebut. ADMIN selalu memiliki akses penuh; menu administrasi tetap khusus Admin.</p>
+    <form id="role-permissions"><div class="scroll"><table class="permission-table"><thead><tr><th>Hak akses</th>${roles.map(role => `<th>${role}<small class="permission-state" data-permission-state="${role}">Tersimpan</small></th>`).join('')}<th>ADMIN<small class="permission-state">Selalu aktif</small></th></tr></thead><tbody>
+    ${Object.entries(data.labels).map(([key, label]) => `<tr><th>${esc(label)}</th>${roles.map(role => `<td><input type="checkbox" data-role-permission="${role}" data-permission="${key}" ${data.roles[role][key] ? 'checked' : ''} aria-label="${esc(role)}: ${esc(label)}"></td>`).join('')}<td><span class="badge green">Selalu aktif</span></td></tr>`).join('')}
+    </tbody></table></div><div class="toolbar permission-actions">${roles.map(role => `<button type="button" data-save-permissions="${role}" disabled>Simpan ${role}</button>`).join('')}</div></form></section>`;
+  const updateDirty = role => {
+    const changed = Object.entries(baseline[role]).some(([key, value]) => document.querySelector(`[data-role-permission="${role}"][data-permission="${key}"]`).checked !== value);
+    document.querySelector(`[data-permission-state="${role}"]`).textContent = changed ? 'Belum disimpan' : 'Tersimpan';
+    document.querySelector(`[data-permission-state="${role}"]`).classList.toggle('dirty', changed);
+    document.querySelector(`[data-save-permissions="${role}"]`).disabled = !changed;
+    state.permissionsDirty = roles.some(name => Object.entries(baseline[name]).some(([key, value]) => document.querySelector(`[data-role-permission="${name}"][data-permission="${key}"]`).checked !== value));
+    window.onbeforeunload = state.permissionsDirty ? event => { event.preventDefault(); event.returnValue = ''; } : null;
+  };
+  document.querySelectorAll('[data-role-permission]').forEach(input => input.onchange = () => updateDirty(input.dataset.rolePermission));
+  document.querySelectorAll('[data-save-permissions]').forEach(button => button.onclick = () => safely(async () => {
+    const role = button.dataset.savePermissions;
+    if (!confirm(`Simpan hak akses untuk role ${role}? Perubahan berlaku untuk semua pengguna dengan role ini.`)) return;
+    button.disabled = true;
+    try {
+      const permissions = Object.fromEntries([...document.querySelectorAll(`[data-role-permission="${role}"]`)].map(input => [input.dataset.permission, input.checked]));
+      await api('save-permissions', { role, permissions });
+      baseline[role] = { ...permissions };
+      updateDirty(role);
+      toast(`Hak akses ${role} tersimpan.`);
+    } finally { updateDirty(role); }
+  }));
+}
 function syncPage(errors = []) {
-  document.getElementById('main').innerHTML = `<section class="card"><h2>Sinkronisasi dari Google Sheet</h2>
-    <p>Unduh seluruh data JSON dari sumber ke snapshot lokal, lalu impor snapshot tersebut ke MySQL. Transaksi yang pernah diedit atau dibatalkan di web tidak akan ditimpa.</p>
+  document.getElementById('main').innerHTML = `${pageHeading('ADMINISTRASI', 'Sinkronisasi', 'Tarik transaksi dari Google Sheet dan periksa hasil impor.')}
+    <section class="card"><h2>Sinkronisasi dari Google Sheet</h2>
+    <p>Tarik data Sheet ke database lokal. Mode biasa mempertahankan transaksi yang diedit di web; opsi hapus lokal di bawah mengganti seluruh data transaksi.</p>
     <label class="sync-replace-option"><input type="checkbox" id="sync-replace-local"> Hapus seluruh transaksi lokal IDR dan USD sebelum sinkronisasi</label>
     <p class="muted">Gunakan bila ingin mengganti isi lokal sepenuhnya dengan data dari Sheet. Transaksi yang diedit di web juga akan dihapus.</p>
     <div class="toolbar"><button id="sync-start">Tarik JSON dan impor</button></div><p id="sync-progress" aria-live="polite"></p>
     <pre id="sync-live-log" class="sync-live-log" aria-live="polite">Belum ada proses sinkronisasi.</pre></section>
-    <section class="card sync-log-card"><div class="toolbar"><h2>Error log sinkronisasi</h2><button type="button" class="secondary" id="refresh-sync-log">Refresh log</button></div>
+    <section class="card sync-log-card"><div class="toolbar"><h2>Error log sinkronisasi</h2><div class="toolbar-actions"><button type="button" class="secondary" id="refresh-sync-log">Muat ulang</button><button type="button" class="danger" id="clear-sync-log">Hapus log</button></div></div>
     <p class="muted">Menampilkan maksimal 50 error terakhir.</p><pre id="sync-error-log">${errors.length ? esc(errors.join('\n')) : 'Belum ada error sync tercatat.'}</pre></section>`;
   const refreshErrors = async () => {
     const rows = await api('sync-errors');
     document.getElementById('sync-error-log').textContent = rows.length ? rows.join('\n') : 'Belum ada error sync tercatat.';
   };
   document.getElementById('refresh-sync-log').onclick = () => safely(async () => {
+    await refreshErrors();
+  });
+  document.getElementById('clear-sync-log').onclick = () => safely(async () => {
+    if (!confirm('Hapus seluruh error log sinkronisasi?')) return;
     await api('clear-sync-errors', {});
     await refreshErrors();
+    toast('Error log dihapus.');
   });
   document.getElementById('sync-start').onclick = () => safely(async () => {
     const button = document.getElementById('sync-start'), progress = document.getElementById('sync-progress'); button.disabled = true;
@@ -744,7 +817,8 @@ function syncPage(errors = []) {
   });
 }
 function settingsPage(settings) {
-  document.getElementById('main').innerHTML = `<section class="auth card settings-card"><h2>Pengaturan Sync</h2>
+  document.getElementById('main').innerHTML = `${pageHeading('ADMINISTRASI', 'Pengaturan Sync', 'Kelola koneksi aplikasi ke Google Sheet.')}
+    <section class="card settings-card"><h2>Koneksi Google Sheet</h2>
     <p class="muted">Hanya Admin dapat mengubah koneksi Google Sheet. Sync secret tidak ditampilkan kembali; isi hanya jika ingin menggantinya.</p>
     <form id="sync-settings" class="stack"><label>Sheet endpoint<input type="url" name="sheetEndpoint" value="${esc(settings.sheetEndpoint)}" required placeholder="https://script.google.com/macros/s/.../exec"></label>
     <label>Sync secret baru<input type="password" name="syncSecret" placeholder="Biarkan kosong untuk mempertahankan secret saat ini" autocomplete="new-password"></label>
@@ -759,7 +833,8 @@ function settingsPage(settings) {
 }
 function passwordPage(required) {
   if (required) app.innerHTML = '<main id="main"></main>';
-  document.getElementById('main').innerHTML = `<section class="auth card"><h2>${required ? 'Ganti password untuk melanjutkan' : 'Ganti password'}</h2>
+  document.getElementById('main').innerHTML = `${required ? '' : pageHeading('AKUN', 'Ganti password', 'Perbarui password akun Anda.')}
+    <section class="auth card"><h2>${required ? 'Ganti password untuk melanjutkan' : 'Keamanan akun'}</h2>
     <form id="password" class="stack"><label>Password lama<input type="password" name="old" required></label>
     <label>Password baru (minimal 8 karakter)<input type="password" name="next" minlength="8" required></label><button>Simpan</button></form></section>`;
   if (required) {

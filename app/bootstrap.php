@@ -14,6 +14,11 @@ const COLUMN_NAMES = [
     'Invoiced Amount', 'Tax Code', 'Withholding Tax Amount', 'Net Payment', 'Payment Term',
     'Due Date', 'Category', 'Remarks', 'Paid/Not Paid', 'Payment Date'
 ];
+const ROLE_PERMISSION_LABELS = [
+    'dashboard' => 'Dashboard', 'view_idr' => 'Lihat Logbook IDR', 'view_usd' => 'Lihat Logbook USD',
+    'audit' => 'Audit Trail', 'export' => 'Ekspor transaksi', 'create_edit' => 'Tambah dan edit transaksi',
+    'cancel' => 'Batalkan transaksi',
+];
 
 function config(): array {
     static $config;
@@ -98,6 +103,7 @@ function db(): PDO {
         ]);
         ensureTransactionSchema($db);
         ensureUserRoles($db);
+        ensureRolePermissions($db);
     }
     return $db;
 }
@@ -115,6 +121,59 @@ function ensureUserRoles(PDO $pdo): void {
     if ($column && !str_contains(strtoupper($column['Type']), "'GUEST'")) {
         $pdo->exec("ALTER TABLE users MODIFY COLUMN role ENUM('ADMIN','USER','GUEST') NOT NULL DEFAULT 'USER'");
     }
+}
+
+function ensureRolePermissions(PDO $pdo): void {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS role_permissions (
+        role ENUM('USER','GUEST') NOT NULL,
+        permission VARCHAR(40) NOT NULL,
+        allowed TINYINT(1) NOT NULL DEFAULT 0,
+        PRIMARY KEY (role, permission)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $defaults = [
+        'USER' => ['dashboard'=>1,'view_idr'=>1,'view_usd'=>1,'audit'=>1,'export'=>1,'create_edit'=>1,'cancel'=>1],
+        'GUEST' => ['dashboard'=>0,'view_idr'=>1,'view_usd'=>1,'audit'=>0,'export'=>1,'create_edit'=>0,'cancel'=>0],
+    ];
+    $insert = $pdo->prepare('INSERT IGNORE INTO role_permissions (role,permission,allowed) VALUES (?,?,?)');
+    foreach ($defaults as $role => $permissions) foreach ($permissions as $permission => $allowed) $insert->execute([$role,$permission,$allowed]);
+}
+
+function rolePermissions(string $role): array {
+    if ($role === 'ADMIN') return array_fill_keys(array_keys(ROLE_PERMISSION_LABELS), true);
+    if (!in_array($role, ['USER','GUEST'], true)) throw new DomainException('Role tidak valid.');
+    $permissions = array_fill_keys(array_keys(ROLE_PERMISSION_LABELS), false);
+    $stmt = db()->prepare('SELECT permission,allowed FROM role_permissions WHERE role=?');
+    $stmt->execute([$role]);
+    foreach ($stmt->fetchAll() as $row) if (array_key_exists($row['permission'], $permissions)) $permissions[$row['permission']] = (bool)$row['allowed'];
+    return $permissions;
+}
+
+function requirePermission(string $permission, ?array $user = null): array {
+    $user ??= me();
+    if (!array_key_exists($permission, ROLE_PERMISSION_LABELS)) throw new DomainException('Hak akses tidak dikenal.');
+    if ($user['role'] !== 'ADMIN' && !rolePermissions($user['role'])[$permission]) {
+        $roleName = $user['role'] === 'GUEST' ? 'Guest' : 'Role Anda';
+        throw new DomainException($roleName . ' tidak memiliki hak akses untuk tindakan ini.');
+    }
+    return $user;
+}
+
+function saveRolePermissions(string $role, array $permissions): array {
+    $actor = admin();
+    if (!in_array($role, ['USER','GUEST'], true)) throw new DomainException('Hak akses hanya dapat diatur untuk role USER dan GUEST.');
+    foreach (ROLE_PERMISSION_LABELS as $key => $_) {
+        $value = $permissions[$key] ?? false;
+        if (!is_bool($value) && !in_array($value, [0, 1, '0', '1'], true)) throw new DomainException('Nilai hak akses tidak valid.');
+    }
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+        $upsert = $pdo->prepare('INSERT INTO role_permissions (role,permission,allowed) VALUES (?,?,?) ON DUPLICATE KEY UPDATE allowed=VALUES(allowed)');
+        foreach (ROLE_PERMISSION_LABELS as $key => $_) $upsert->execute([$role,$key,!empty($permissions[$key]) ? 1 : 0]);
+        $pdo->commit();
+    } catch (Throwable $error) { $pdo->rollBack(); throw $error; }
+    audit($actor['email'], '', '', 'ROLE_PERMISSIONS_UPDATED', $role, '', json_encode(rolePermissions($role), JSON_THROW_ON_ERROR));
+    return ['role'=>$role,'permissions'=>rolePermissions($role)];
 }
 
 function validVatMultiplier(mixed $value): float {
@@ -193,16 +252,20 @@ function admin(): array {
 }
 
 function member(): array {
-    $user = me();
-    if (!in_array($user['role'], ['ADMIN', 'USER'], true)) throw new DomainException('Guest hanya dapat melihat listing transaksi.');
-    return $user;
+    return me();
 }
 
-function authorizeAction(string $action): void {
+function authorizeAction(string $action, string $currency = ''): void {
     if ($action === 'login') return;
     $user = me(in_array($action, ['session', 'logout', 'password'], true));
-    if ($user['role'] === 'GUEST' && !in_array($action, ['session', 'logout', 'password', 'list', 'options', 'export'], true)) {
-        throw new DomainException('Guest hanya dapat melihat listing transaksi.');
+    $permission = match ($action) {
+        'dashboard' => 'dashboard', 'audit' => 'audit', 'export' => 'export',
+        'list', 'options', 'vendors' => match ($currency) { 'IDR' => 'view_idr', 'USD' => 'view_usd', default => throw new DomainException('Mata uang tidak valid.') },
+        default => null,
+    };
+    if ($permission !== null) {
+        requirePermission($permission, $user);
+        if ($action === 'export') requirePermission($currency === 'USD' ? 'view_usd' : 'view_idr', $user);
     }
 }
 
@@ -253,7 +316,7 @@ function loginUser(string $email, string $password): array {
 }
 
 function publicUser(array $user): array {
-    return ['email' => $user['email'], 'role' => $user['role'], 'mustChange' => (bool)$user['must_change']];
+    return ['email' => $user['email'], 'role' => $user['role'], 'mustChange' => (bool)$user['must_change'], 'permissions' => rolePermissions($user['role'])];
 }
 
 function changePassword(string $old, string $new): void {
@@ -379,8 +442,9 @@ function recordColumns(array $data): array {
 }
 
 function saveRecord(string $currency, string $id, array $incoming, mixed $incomingVatMultiplier = 0.11): string {
-    $actor = member();
+    $actor = requirePermission('create_edit');
     if (!in_array($currency, ['IDR', 'USD'], true)) throw new DomainException('Mata uang tidak valid.');
+    requirePermission($currency === 'USD' ? 'view_usd' : 'view_idr', $actor);
     foreach ([13, 17, 22, 24, 25, 27] as $index) $incoming[$index] = '';
     $vatMultiplier = validVatMultiplier($incomingVatMultiplier);
     $data = applyRecordFormulas(cleanRecord($incoming), $currency, $vatMultiplier);
@@ -411,8 +475,9 @@ function saveRecord(string $currency, string $id, array $incoming, mixed $incomi
 }
 
 function cancelRecord(string $currency, string $id): void {
-    $actor = member();
+    $actor = requirePermission('cancel');
     if (!in_array($currency, ['IDR', 'USD'], true)) throw new DomainException('Mata uang tidak valid.');
+    requirePermission($currency === 'USD' ? 'view_usd' : 'view_idr', $actor);
     $pdo = db(); $pdo->beginTransaction();
     try {
         $stmt = $pdo->prepare('SELECT data,cancelled FROM transactions WHERE id=? AND currency=? FOR UPDATE');
@@ -583,9 +648,12 @@ function recordSearch(array $filters): array {
         $where[] = "payment_status <> 'paid'";
         $where[] = 'due_date < CURDATE()';
     }
+    elseif ($status === 'unpaid') {
+        $where[] = 'cancelled = 0'; $where[] = "payment_status <> 'paid'";
+    }
     elseif ($status !== '') {
         $where[] = 'cancelled = 0'; $where[] = 'payment_status = ?';
-        $params[] = $status === 'unpaid' ? 'not paid' : ($status === 'blank' ? '' : 'paid');
+        $params[] = $status === 'blank' ? '' : 'paid';
     }
     for ($i = 0; $i < 32; $i++) {
         $input = $filters['c' . $i] ?? '';
