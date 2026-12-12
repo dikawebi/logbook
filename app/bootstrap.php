@@ -92,8 +92,9 @@ function updateSyncSettings(string $sheetEndpoint, string $syncSecret): array {
     return ['sheetEndpoint' => $sheetEndpoint, 'hasSyncSecret' => $syncSecret !== '' || trim((string)(config()['sync_secret'] ?? '')) !== ''];
 }
 
-function db(): PDO {
+function db(bool $reconnect = false): PDO {
     static $db;
+    if ($reconnect) $db = null;
     if (!$db) {
         $c = config();
         $db = new PDO($c['db_dsn'], $c['db_user'], $c['db_password'], [
@@ -784,6 +785,17 @@ function importAuditBatch(int $offset): array {
 }
 
 function importTransactionRows(string $currency, array $rows): array {
+    try {
+        return importTransactionRowsOnce($currency, $rows);
+    } catch (PDOException $error) {
+        $mysqlCode = (int)($error->errorInfo[1] ?? 0);
+        if (!in_array($mysqlCode, [2006, 2013], true)) throw $error;
+        db(true);
+        return importTransactionRowsOnce($currency, $rows);
+    }
+}
+
+function importTransactionRowsOnce(string $currency, array $rows): array {
     if (!in_array($currency, ['IDR', 'USD'], true)) throw new DomainException('Mata uang tidak valid.');
     $pdo = db(); $pdo->beginTransaction(); $imported = 0; $skipped = 0; $entries = [];
     try {
@@ -812,7 +824,7 @@ function importTransactionRows(string $currency, array $rows): array {
             $imported++; $entries[] = "Baris $sourceRow: $invoice disinkronkan (respons {$responseMs} ms).";
         }
         $pdo->commit();
-    } catch (Throwable $e) { $pdo->rollBack(); throw $e; }
+    } catch (Throwable $e) { if ($pdo->inTransaction()) { try { $pdo->rollBack(); } catch (Throwable) {} } throw $e; }
     return ['imported' => $imported, 'skipped' => $skipped, 'entries' => $entries];
 }
 
@@ -824,17 +836,49 @@ function syncBatch(string $currency, int $offset, int $limit = 25): array {
     return importTransactionRows($currency, $rows) + ['next' => (int)$response['next'], 'total' => (int)$response['total']];
 }
 
-function syncSnapshot(string $currency): array {
+function syncSnapshot(string $currency, int $offset = 0, string $snapshotId = ''): array {
     if (!in_array($currency, ['IDR', 'USD'], true)) throw new DomainException('Mata uang tidak valid.');
+    $offset = max(0, $offset);
     refreshSheetHeaders($currency);
-    $response = sheetRequest(['type' => 'snapshot', 'currency' => $currency]);
+    if ($offset === 0 && !preg_match('/^[a-f0-9]{24}$/', $snapshotId)) $snapshotId = bin2hex(random_bytes(12));
+    elseif ($offset > 0 && !preg_match('/^[a-f0-9]{24}$/', $snapshotId)) throw new DomainException('ID proses snapshot tidak valid. Mulai ulang snapshot.');
+    $response = sheetRequest(['type' => 'snapshot', 'currency' => $currency, 'offset' => $offset, 'limit' => 25]);
     $sourceTotal = (int)($response['total'] ?? 0);
     $rows = array_map(static function (array $row) use ($response): array { $row['_responseMs'] = (int)($response['_responseMs'] ?? 0); return $row; }, $response['rows'] ?? []);
-    if (!$rows && $sourceTotal > 0) throw new RuntimeException('Snapshot tidak memiliki baris dengan App ID. Jalankan setupSystem() di Apps Script.');
     $directory = dirname(__DIR__) . '/var/snapshots';
     if (!is_dir($directory) && !mkdir($directory, 0770, true) && !is_dir($directory)) throw new RuntimeException('Folder snapshot tidak dapat dibuat.');
+    $workDir = $directory . '/' . $currency . '-' . $snapshotId;
+    if (!is_dir($workDir) && !mkdir($workDir, 0770, true) && !is_dir($workDir)) throw new RuntimeException('Folder snapshot tidak dapat dibuat.');
+    $batchPath = $workDir . '/' . sprintf('%08d.json', $offset);
+    $encoded = json_encode($rows, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+    if (file_put_contents($batchPath, $encoded, LOCK_EX) === false) throw new RuntimeException('Batch snapshot tidak dapat disimpan.');
+    $import = importTransactionRows($currency, $rows);
+    $next = (int)($response['next'] ?? ($offset + count($rows)));
+    $done = $next >= $sourceTotal || (!$rows && $offset >= $sourceTotal);
+    if (!$done) return $import + ['done' => false, 'next' => $next, 'sourceTotal' => $sourceTotal, 'snapshotId' => $snapshotId];
+
     $path = $directory . '/' . $currency . '-latest.json';
-    $snapshot = json_encode(['currency' => $currency, 'downloadedAt' => date(DATE_ATOM), 'sourceTotal' => $sourceTotal, 'eligibleTotal' => count($rows), 'rows' => $rows], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-    if (file_put_contents($path, $snapshot, LOCK_EX) === false) throw new RuntimeException('Snapshot JSON tidak dapat disimpan.');
-    return importTransactionRows($currency, $rows) + ['total' => count($rows), 'sourceTotal' => $sourceTotal, 'missingAppIds' => max(0, $sourceTotal - count($rows)), 'snapshot' => basename($path)];
+    $tmpPath = $path . '.tmp';
+    $handle = fopen($tmpPath, 'wb');
+    if (!$handle) throw new RuntimeException('File snapshot tidak dapat dibuat.');
+    $eligibleTotal = 0;
+    try {
+        fwrite($handle, '{"currency":' . json_encode($currency) . ',"downloadedAt":' . json_encode(date(DATE_ATOM)) . ',"sourceTotal":' . $sourceTotal . ',"rows":[');
+        $first = true;
+        $files = glob($workDir . '/*.json') ?: [];
+        sort($files, SORT_STRING);
+        foreach ($files as $file) {
+            $batch = json_decode((string)file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
+            foreach ($batch as $row) {
+                fwrite($handle, ($first ? '' : ',') . json_encode($row, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+                $first = false;
+                $eligibleTotal++;
+            }
+        }
+        fwrite($handle, '],"eligibleTotal":' . $eligibleTotal . '}');
+    } finally { fclose($handle); }
+    if (!rename($tmpPath, $path)) throw new RuntimeException('Snapshot JSON final tidak dapat disimpan.');
+    foreach (glob($workDir . '/*') ?: [] as $file) @unlink($file);
+    @rmdir($workDir);
+    return $import + ['done' => true, 'next' => $next, 'total' => $eligibleTotal, 'sourceTotal' => $sourceTotal, 'missingAppIds' => max(0, $sourceTotal - $eligibleTotal), 'snapshot' => basename($path), 'snapshotId' => $snapshotId];
 }

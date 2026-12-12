@@ -62,8 +62,8 @@ function doPost(e) {
     if (!idCol || !stateCol) throw new Error('Jalankan setupSystem() untuk memberi App ID pada sheet.');
     const total = Math.max(0, sheet.getLastRow() - header);
     const snapshot = request.type === 'snapshot';
-    const offset = snapshot ? 0 : Math.max(0, Math.floor(Number(request.offset) || 0));
-    const limit = snapshot ? total : Math.max(1, Math.min(100, Math.floor(Number(request.limit) || 50)));
+    const offset = Math.max(0, Math.floor(Number(request.offset) || 0));
+    const limit = Math.max(1, Math.min(100, Math.floor(Number(request.limit) || (snapshot ? 25 : 50))));
     const count = Math.max(0, Math.min(limit, total - offset));
     if (!count) return syncJson_({ rows: [], total, next: offset });
     const display = sheet.getRange(header + 1 + offset, 1, count, Math.max(32, stateCol)).getDisplayValues();

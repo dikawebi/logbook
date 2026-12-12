@@ -96,13 +96,14 @@ try {
         'sync-snapshot' => $post ? (function () use ($body): array {
             $actor = admin();
             $currency = (string)($body['currency'] ?? '');
+            $offset = (int)($body['offset'] ?? 0);
             try {
                 set_time_limit(0);
-                $result = syncSnapshot($currency);
-                audit($actor['email'], $currency, '', 'SYNC_SNAPSHOT', 'imported/skipped', '', $result['imported'] . '/' . $result['skipped']);
+                $result = syncSnapshot($currency, $offset, (string)($body['snapshotId'] ?? ''));
+                if ($result['done']) audit($actor['email'], $currency, '', 'SYNC_SNAPSHOT', 'imported/skipped', '', ((int)($body['importedTotal'] ?? 0) + $result['imported']) . '/' . ((int)($body['skippedTotal'] ?? 0) + $result['skipped']));
                 return $result;
             } catch (Throwable $error) {
-                logSyncError($currency . ' snapshot: ' . $error->getMessage());
+                logSyncError($currency . ' snapshot offset ' . $offset . ': ' . $error->getMessage());
                 throw new DomainException('Download snapshot atau impor lokal gagal. Periksa log sinkronisasi.');
             }
         })() : throw new DomainException('Metode tidak valid.'),

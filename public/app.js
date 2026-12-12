@@ -792,22 +792,45 @@ function syncPage(errors = []) {
       if (lines.length > 1000) liveLog.textContent = lines.slice(-1000).join('\n');
       liveLog.scrollTop = liveLog.scrollHeight;
     };
-    let imported = 0, skipped = 0;
+    const progressKey = 'logbookSnapshotProgress';
+    let savedProgress = null;
+    try { savedProgress = JSON.parse(sessionStorage.getItem(progressKey) || 'null'); } catch (_) {}
+    let imported = savedProgress?.totalImported || 0, skipped = savedProgress?.totalSkipped || 0;
     try {
-      if (document.getElementById('sync-replace-local').checked) {
+      if (!savedProgress && document.getElementById('sync-replace-local').checked) {
         if (!confirm('Hapus seluruh transaksi IDR dan USD di database lokal, termasuk transaksi yang diedit di web, lalu mulai sinkronisasi ulang? Penghapusan tidak dapat dibatalkan.')) return;
         progress.textContent = 'Menghapus transaksi lokal...';
         const removed = await api('purge-transactions', {});
         appendLiveLog([`Database lokal dikosongkan: ${removed.deleted} transaksi dihapus.`]);
       }
-      for (const currency of ['IDR', 'USD']) {
-        progress.textContent = `${currency}: mengunduh snapshot JSON dari sumber...`;
-        const result = await api('sync-snapshot', { currency });
-        imported += result.imported; skipped += result.skipped;
-        appendLiveLog(result.entries || []);
+      const currencies = ['IDR', 'USD'];
+      const startIndex = savedProgress ? Math.max(0, currencies.indexOf(savedProgress.currency)) : 0;
+      for (let currencyIndex = startIndex; currencyIndex < currencies.length; currencyIndex++) {
+        const currency = currencies[currencyIndex];
+        const resume = savedProgress?.currency === currency ? savedProgress : null;
+        let offset = resume?.offset || 0, snapshotId = resume?.snapshotId || '', sourceTotal = resume?.sourceTotal || 0;
+        let currencyImported = resume?.currencyImported || 0, currencySkipped = resume?.currencySkipped || 0, result;
+        do {
+          if (!snapshotId) snapshotId = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
+          sessionStorage.setItem(progressKey, JSON.stringify({ currency, offset, snapshotId, sourceTotal, currencyImported, currencySkipped, totalImported: imported, totalSkipped: skipped }));
+          progress.textContent = `${currency}: mengunduh dan mengimpor batch mulai baris ${offset + 1}${sourceTotal ? ` dari ${sourceTotal}` : ''}...`;
+          result = await api('sync-snapshot', { currency, offset, snapshotId, importedTotal: currencyImported, skippedTotal: currencySkipped });
+          snapshotId = result.snapshotId;
+          sourceTotal = result.sourceTotal;
+          currencyImported += result.imported;
+          currencySkipped += result.skipped;
+          appendLiveLog(result.entries || []);
+          if (!result.done && result.next <= offset) throw new Error(`${currency}: snapshot tidak maju dari baris ${offset + 1}.`);
+          offset = result.next;
+          sessionStorage.setItem(progressKey, JSON.stringify({ currency, offset, snapshotId, sourceTotal, currencyImported, currencySkipped, totalImported: imported, totalSkipped: skipped }));
+        } while (!result.done);
+        imported += currencyImported; skipped += currencySkipped;
         const missing = result.missingAppIds ? ` ${result.missingAppIds} baris tanpa App ID tidak diimpor.` : '';
-        progress.textContent = `${currency}: snapshot ${result.snapshot} selesai. ${result.total}/${result.sourceTotal} baris ber-ID diunduh, ${result.imported} disinkron, ${result.skipped} dilewati.${missing}`;
+        progress.textContent = `${currency}: snapshot ${result.snapshot} selesai. ${result.total}/${result.sourceTotal} baris ber-ID diunduh, ${currencyImported} disinkron, ${currencySkipped} dilewati.${missing}`;
+        savedProgress = null;
+        if (currencyIndex + 1 < currencies.length) sessionStorage.setItem(progressKey, JSON.stringify({ currency: currencies[currencyIndex + 1], offset: 0, snapshotId: '', sourceTotal: 0, currencyImported: 0, currencySkipped: 0, totalImported: imported, totalSkipped: skipped }));
       }
+      sessionStorage.removeItem(progressKey);
       toast(`Selesai: ${imported} disinkron, ${skipped} dilewati.`);
     } catch (error) {
       appendLiveLog([`ERROR: ${error.message}`]);
