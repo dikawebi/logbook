@@ -4,12 +4,12 @@ Versi mandiri untuk subdomain, PHP 8.3, MySQL/MariaDB. Browser hanya berbicara k
 
 ## Struktur
 
-- `public/` — **satu-satunya** folder yang boleh dijadikan document root subdomain.
+- Root project — document root situs pada hosting. `.htaccess` membatasi akses web ke kode aplikasi, konfigurasi, log, dan data.
 - `app/bootstrap.php` — login, database, CRUD, dan integrasi Sheet.
 - `bin/import.php` — impor awal via SSH.
 - `Sync.gs` — endpoint baca Google Sheet pada project Apps Script lama.
 - `schema.sql` — skema MySQL.
-- `config.php` — dibuat dari `config.example.php` di root project; **jangan taruh di `public/`**.
+- `config.php` — dibuat dari `config.example.php` langsung di server; jangan commit file ini ke GitHub.
 
 Tidak membutuhkan Composer, Node.js, maupun service account Google Cloud. Hosting memerlukan ekstensi PHP `pdo_mysql`, `curl`, dan `mbstring`, akses HTTPS, serta izin koneksi keluar ke `script.google.com` dan `script.googleusercontent.com`.
 
@@ -23,12 +23,12 @@ PHP lokal sudah mendukung `pdo_mysql`, `curl`, dan `mbstring`. Lokasi project: `
    & "C:\laragon\bin\mysql\mysql-8.4.3-winx64\bin\mysql.exe" -u root -p logbook -e "source D:/web/logbook/schema.sql"
    ```
 
-2. Salin `config.example.php` sebagai `config.php` di `D:\web\logbook`. Ubah `db_dsn` menjadi `mysql:host=localhost;dbname=logbook;charset=utf8mb4` dan isi user/password MySQL Laragon. Isi juga URL `/exec` Apps Script dan `sync_secret` yang sama dengan **Script Properties**. Langkah Apps Script ada di bagian 1 di bawah; **jangan taruh rahasia di `public/`**.
+2. Salin `config.example.php` sebagai `config.php` di `D:\web\logbook`. Ubah `db_dsn` menjadi `mysql:host=localhost;dbname=logbook;charset=utf8mb4` dan isi user/password MySQL Laragon. Isi juga URL `/exec` Apps Script dan `sync_secret` yang sama dengan **Script Properties**. Langkah Apps Script ada di bagian 1 di bawah.
 3. Setelah `Sync.gs` di-deploy versi baru dan `setupSystem()` telah memberi App ID pada data Sheet, jalankan dari PowerShell:
 
    ```powershell
    php bin/import.php
-   php -S localhost:8000 -t public
+   php -S localhost:8000 -t .
    ```
 
    Jalankan perintah di atas dengan working directory `D:\web\logbook`. Biarkan terminal server tetap terbuka, lalu akses **http://localhost:8000**. Hentikan server dengan `Ctrl+C`.
@@ -53,8 +53,8 @@ Pada PHP built-in server, cookie login diizinkan lewat HTTP hanya untuk developm
    mysql -u USER_DATABASE -p NAMA_DATABASE < schema.sql
    ```
 
-2. Unggah folder project ke lokasi di luar `public_html`, misalnya `~/logbook/`. Arahkan **document root subdomain** ke `~/logbook/public/`. Hindari menyalin seluruh project langsung ke folder web publik.
-3. Salin `config.example.php` menjadi `config.php` di `~/logbook/`. Isi kredensial MySQL, URL Apps Script `/exec` dari langkah 1, dan `sync_secret` yang sama. Atur permission file hanya untuk akun hosting bila memungkinkan.
+2. Deploy project ke root website Hostinger (umumnya `public_html`) dan pastikan `.htaccess` ikut terpasang. Aplikasi memakai root sebagai document root; aturan `.htaccess` menolak akses web ke `app/`, `bin/`, `var/`, konfigurasi, dan file data.
+3. Buat `config.php` dari `config.example.php` langsung di server. Isi kredensial MySQL, URL Apps Script `/exec` dari langkah 1, dan `sync_secret` yang sama. Jangan commit `config.php` ke GitHub. Sesudah deploy, pastikan URL `/config.php`, `/var/`, dan `/app/` ditolak server.
 4. Jalankan impor awal dari root project via SSH:
 
    ```sh
@@ -66,7 +66,7 @@ Pada PHP built-in server, cookie login diizinkan lewat HTTP hanya untuk developm
 
 ## Pemakaian
 
-- Halaman login dan dashboard mengikuti branding portal Asset Tagging PT Borneo Prima: logo, foto tambang, warna biru, topbar, dan sidebar. File logo/foto ada di `public/images/`.
+- Halaman login dan dashboard mengikuti branding portal Asset Tagging PT Borneo Prima: logo, foto tambang, warna biru, topbar, dan sidebar. File logo/foto ada di `images/`.
 - Menu **Logbook IDR/USD**: daftar, detail 32 kolom, pencarian umum pada seluruh field, pencarian teks dan dropdown multi-pilih yang dapat dicari pada setiap kolom, sort naik/turun pada setiap judul kolom, filter tanggal/kategori/status, tambah/edit/batal. Urutan dan pencarian tetap berlaku saat berpindah halaman.
 - Pilihan dropdown pada kolom yang sama memakai OR (salah satu cocok); antar-kolom memakai AND. Dropdown menampilkan **seluruh nilai unik** yang cocok dengan filter lain; misalnya setelah Category = IT, Vendor Name hanya menampilkan vendor pada transaksi IT. Ketik dalam dropdown untuk menyaring pilihan. Maksimal 30 nilai yang dicentang per kolom.
 - Di bawah tabel, pilih **10/25/50/100 baris per halaman** dan centang kolom mana yang ditampilkan. Preferensi tersimpan pada browser; semua kolom tetap tersedia di detail transaksi.
@@ -86,9 +86,9 @@ Pada PHP built-in server, cookie login diizinkan lewat HTTP hanya untuk developm
 ```sh
 php tests/smoke.php
 php -l app/bootstrap.php
-php -l public/index.php
+php -l index.php
 php -l bin/import.php
-node --check public/app.js
+node --check app.js
 ```
 
 Uji integrasi MySQL, Apps Script, dan subdomain memerlukan kredensial serta akses hosting Anda; `config.php` tidak disertakan di project.

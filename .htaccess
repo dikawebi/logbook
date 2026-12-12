@@ -1,0 +1,20 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(?:app|bin|var|tests|\.git|\.github)(?:/|$) - [F,L,NC]
+    RewriteRule ^(?:config(?:\.example)?\.php|schema\.sql|Sync\.gs|README(?:\.md)?|\.gitignore)$ - [F,L,NC]
+    RewriteRule \.(?:log|sql|json|env)$ - [F,L,NC]
+</IfModule>
+
+<FilesMatch "^(?:config(?:\.example)?\.php|schema\.sql|Sync\.gs|README(?:\.md)?|\.gitignore)$">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "\.(?:log|sql|json|env)$">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
