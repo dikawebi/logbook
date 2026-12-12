@@ -124,6 +124,8 @@ td.actions button { margin: 2px; padding: 6px 9px; }
 .invoice-summary-grid small { color: #64748b; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
 .invoice-summary-grid strong { overflow-wrap: anywhere; font-size: 13px; }
 .muted { color: #607186; }
+.sync-replace-option { display: flex; align-items: center; gap: 9px; margin: 14px 0 6px; color: #9a2929; }
+.sync-replace-option input { width: auto; margin: 0; }
 .temporary { padding: 14px; border: 1px solid #d3b768; background: #fff2d3; border-radius: 8px; word-break: break-word; }
 .sync-log-card pre { max-height: 340px; overflow: auto; margin: 0; padding: 12px; border-radius: 9px; background: #0f172a; color: #dbeafe; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sync-live-log { max-height: 340px; overflow: auto; margin: 14px 0 0; padding: 12px; border-radius: 9px; background: #f8fafc; border: 1px solid #dbe5f0; color: #334155; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

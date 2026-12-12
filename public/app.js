@@ -696,7 +696,9 @@ function usersPage(users) {
 function syncPage(errors = []) {
   document.getElementById('main').innerHTML = `<section class="card"><h2>Sinkronisasi dari Google Sheet</h2>
     <p>Unduh seluruh data JSON dari sumber ke snapshot lokal, lalu impor snapshot tersebut ke MySQL. Transaksi yang pernah diedit atau dibatalkan di web tidak akan ditimpa.</p>
-    <div class="toolbar"><button id="sync-start">Tarik JSON dan impor</button><button type="button" class="danger" id="purge-transactions">Hapus semua transaksi</button></div><p id="sync-progress" aria-live="polite"></p>
+    <label class="sync-replace-option"><input type="checkbox" id="sync-replace-local"> Hapus seluruh transaksi lokal IDR dan USD sebelum sinkronisasi</label>
+    <p class="muted">Gunakan bila ingin mengganti isi lokal sepenuhnya dengan data dari Sheet. Transaksi yang diedit di web juga akan dihapus.</p>
+    <div class="toolbar"><button id="sync-start">Tarik JSON dan impor</button></div><p id="sync-progress" aria-live="polite"></p>
     <pre id="sync-live-log" class="sync-live-log" aria-live="polite">Belum ada proses sinkronisasi.</pre></section>
     <section class="card sync-log-card"><div class="toolbar"><h2>Error log sinkronisasi</h2><button type="button" class="secondary" id="refresh-sync-log">Refresh log</button></div>
     <p class="muted">Menampilkan maksimal 50 error terakhir.</p><pre id="sync-error-log">${errors.length ? esc(errors.join('\n')) : 'Belum ada error sync tercatat.'}</pre></section>`;
@@ -707,14 +709,6 @@ function syncPage(errors = []) {
   document.getElementById('refresh-sync-log').onclick = () => safely(async () => {
     await api('clear-sync-errors', {});
     await refreshErrors();
-  });
-  document.getElementById('purge-transactions').onclick = () => safely(async () => {
-    if (!confirm('Hapus seluruh transaksi IDR dan USD? Data transaksi tidak dapat dipulihkan dari aplikasi.')) return;
-    const button = document.getElementById('purge-transactions'); button.disabled = true;
-    try {
-      const result = await api('purge-transactions', {});
-      toast(`${result.deleted} transaksi dihapus.`);
-    } finally { button.disabled = false; }
   });
   document.getElementById('sync-start').onclick = () => safely(async () => {
     const button = document.getElementById('sync-start'), progress = document.getElementById('sync-progress'); button.disabled = true;
@@ -727,6 +721,12 @@ function syncPage(errors = []) {
     };
     let imported = 0, skipped = 0;
     try {
+      if (document.getElementById('sync-replace-local').checked) {
+        if (!confirm('Hapus seluruh transaksi IDR dan USD di database lokal, termasuk transaksi yang diedit di web, lalu mulai sinkronisasi ulang? Penghapusan tidak dapat dibatalkan.')) return;
+        progress.textContent = 'Menghapus transaksi lokal...';
+        const removed = await api('purge-transactions', {});
+        appendLiveLog([`Database lokal dikosongkan: ${removed.deleted} transaksi dihapus.`]);
+      }
       for (const currency of ['IDR', 'USD']) {
         progress.textContent = `${currency}: mengunduh snapshot JSON dari sumber...`;
         const result = await api('sync-snapshot', { currency });

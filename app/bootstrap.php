@@ -156,7 +156,7 @@ function ensureTransactionSchema(PDO $pdo): void {
         $data = is_array($data) ? $data : [];
         $update->execute([inferVatMultiplier($data), isoDate((string)($data[27] ?? '')), $row['id']]);
     }
-    $pdo->exec("UPDATE transactions SET due_date=STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(data, '$[27]')), '%Y-%m-%d') WHERE due_date IS NULL");
+    $pdo->exec("UPDATE transactions SET due_date=STR_TO_DATE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(data, '$[27]')), ''), '%Y-%m-%d') WHERE due_date IS NULL");
     $ready = true;
 }
 
@@ -720,11 +720,12 @@ function importTransactionRows(string $currency, array $rows): array {
     $pdo = db(); $pdo->beginTransaction(); $imported = 0; $skipped = 0; $entries = [];
     try {
         foreach ($rows as $row) {
-            $id = (string)($row['id'] ?? '');
+            $id = trim((string)($row['id'] ?? ''));
             $sourceRow = (int)($row['sourceRow'] ?? 0);
             $responseMs = (int)($row['_responseMs'] ?? 0);
             if (!preg_match('/^[a-zA-Z0-9-]{16,64}$/', $id)) { $skipped++; $entries[] = "Baris $sourceRow: dilewati (App ID tidak valid, respons {$responseMs} ms)."; continue; }
             $data = normalizeImported((array)$row['data']);
+            if (trim((string)($data[0] ?? '')) === '') { $skipped++; $entries[] = "Baris $sourceRow: dilewati (Received Date kosong, respons {$responseMs} ms)."; continue; }
             if (preg_match('/^[\s;]+$/u', (string)$data[13])) { $skipped++; $entries[] = "Baris $sourceRow: dilewati (Naration for MSD kosong, respons {$responseMs} ms)."; continue; }
             if (!empty($row['cancelled'])) $data[30] = 'Invoice Cancel';
             [$date, $dueDate, $vendor, $invoice, $description, $category, $status] = recordColumns($data);

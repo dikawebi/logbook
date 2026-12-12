@@ -18,8 +18,12 @@ function setupSystem() {
     const data = sheet.getRange(header + 1, 1, total, 32).getDisplayValues();
     const ids = sheet.getRange(header + 1, idCol, total, 1).getValues();
     const updated = ids.map((row, index) => {
+      const receivedDate = String(data[index][0] || '').trim();
       const narration = String(data[index][13] || '').trim();
-      return row[0] || /^[;\s]+$/.test(narration) ? [row[0]] : [Utilities.getUuid()];
+      const currentId = String(row[0] || '').trim();
+      const validId = /^[a-zA-Z0-9-]{16,64}$/.test(currentId);
+      if (!receivedDate) return [''];
+      return validId || /^[;\s]+$/.test(narration) ? [currentId] : [Utilities.getUuid()];
     });
     sheet.getRange(header + 1, idCol, total, 1).setValues(updated);
   });
@@ -67,8 +71,9 @@ function doPost(e) {
     const dateColumns = [0, 1, 2, 6, 8, 10, 27, 31];
     const timezone = ss.getSpreadsheetTimeZone();
     const rows = display.map((row, i) => {
-      const id = row[idCol - 1];
-      if (!id) return null;
+      const id = String(row[idCol - 1] || '').trim();
+      const receivedDate = String(row[0] || '').trim();
+      if (!id || !receivedDate) return null;
       const data = row.slice(0, 32);
       if (/^[;\s]+$/.test(String(data[13] || '').trim())) return null;
       dateColumns.forEach(col => {
