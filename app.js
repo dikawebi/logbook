@@ -9,7 +9,7 @@ function readStored(key) { try { return localStorage.getItem(key); } catch (_) {
 function saveStored(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
 const pageSizes = [10, 25, 50, 100, 200, 300, 400, 500, 1000];
 const storedPerPage = readStored('logbook-per-page');
-state.perPage = storedPerPage === 'all' || pageSizes.includes(Number(storedPerPage)) ? (storedPerPage === 'all' ? 'all' : Number(storedPerPage)) : 'all';
+state.perPage = pageSizes.includes(Number(storedPerPage)) ? Number(storedPerPage) : 1000;
 function restoreListingUrl() {
   const query = new URLSearchParams(location.search), view = query.get('view');
   if (!['IDR', 'USD'].includes(view)) return;
